@@ -66,6 +66,27 @@ jobs:
           name: motion-elf-${{ github.sha }}
           path: ${{ runner.temp }}/rv64/motion.elf
 
+  text-encoder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools from apt
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.17"
+      - name: motion_native
+        run: |
+          git clone -q --depth 1 https://github.com/V-Sekai-fire/ggml "$RUNNER_TEMP/ggml"
+          cmake -S tools/motion_native -B "$RUNNER_TEMP/native" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_ROOT="$RUNNER_TEMP/ggml"
+          cmake --build "$RUNNER_TEMP/native" --target motion_native
+      - name: The text encoder's tokens are the reference's, and the control
+        run: elixir tools/check_text_encoder.exs --native="$RUNNER_TEMP/native/motion_native"
+
   bintr:
     needs: build
     runs-on: ubuntu-24.04

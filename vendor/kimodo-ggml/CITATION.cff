@@ -15,12 +15,10 @@ abstract: >-
   guest/motion/kimodo_weights.cpp (metadata by the pump's READ, tensors by its
   UPLOAD into the ggml-rd RenderingDevice buffer); the initial noise is drawn
   by guest/motion/noise.h instead of std::normal_distribution (whose output
-  differs between standard libraries); the LLM2Vec text encoder and the C API
-  are left out of motion.elf (the text encoder is the host's stand-in). The
+  differs between standard libraries); the LLM2Vec Llama-3 text encoder and the C
+  API are left out (guest/motion/text_encoder.cpp replaces the encoder). The
   host-only files tools/motion_native compiles, src/ggml_weights.cpp,
-  src/gguf.cpp, src/gguf.hpp, src/llm_text_encoder.cpp,
-  src/llm_text_encoder.hpp, src/llm_tokenizer.cpp, src/llm_tokenizer.hpp,
-  include/kimodo/kimodo.hpp and include/kimodo/kimodo_capi.h, are copied from
+  src/gguf.cpp, src/gguf.hpp, include/kimodo/kimodo.hpp and include/kimodo/kimodo_capi.h, are copied from
   the same commit, unmodified, and never enter motion.elf.
   The weights are chibifire/Kimodo-SOMA-RP-v1.1-gguf (tools/models/manifest.tsv).
 authors:

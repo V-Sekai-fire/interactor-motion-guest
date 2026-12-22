@@ -1,12 +1,16 @@
-// motion_native: Gate 10's flat control and the Kimodo stand-in's embedder,
+// motion_native: Gate 10's flat control and the text encoder's CPU oracle,
 // on the HOST (AGENTS.md rule 10: the oracle for a graph this size runs on the
 // host, under `timeout 300`). It compiles the ports' OWN sources from their
 // org checkouts (V-Sekai-fire/kimodo-ggml, V-Sekai-fire/motion-bricks-ggml:
 // KIMODO_SRC and MB_SRC in CMakeLists.txt) against the org's ggml
-// (vendor/ggml), host ggml-cpu, nothing of motion.elf's.
+// (vendor/ggml), host ggml-cpu. Of motion.elf's own sources it shares the
+// noise, the decode and the text encoder.
 //
-//   motion_native embed   BUNDLE OUTDIR key=prompt [key=prompt ...]
-//       kimodo-ggml's LLM2Vec encoder, one OUTDIR/<key>.f32 (4096 floats) each
+//   motion_native embed   TEXT.gguf OUTDIR key=prompt [key=prompt ...]
+//       the Qwen3 text encoder, one OUTDIR/<key>.f32 (4096 floats) each
+//   motion_native tokens  TEXT.gguf < PROMPTS
+//       a line of token ids for each line of PROMPTS (\n, \r, \t and \\ are
+//       escapes), or REFUSED and the reason; reads the tokenizer only
 //   motion_native kimodo  MOTION.gguf EMB.f32 SECONDS SEED STEPS OUTDIR
 //       kimodo::model::generate_embedding's path (mt19937_64 noise, the DDIM
 //       sampler, CFG 2/2); writes raw.f32 (frames x 369) and transforms.f32
@@ -26,9 +30,9 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
 #include "kimodo_decode.h"
-#include "llm_text_encoder.hpp"
 #include "noise.h"
 #include "skeleton.hpp"
+#include "text_encoder.h"
 
 #include <cmath>
 #include <cstdio>
@@ -36,6 +40,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -62,19 +67,46 @@ void write_f32(const fs::path &p, const std::vector<float> &v) {
 }
 
 int embed(int argc, char **argv) {
-	if (argc < 5) throw std::runtime_error("embed BUNDLE OUTDIR key=prompt ...");
-	auto enc = kimodo::detail::llm_text_encoder::load(argv[2]);
-	if (!enc) throw std::runtime_error(enc.error());
+	if (argc < 5) throw std::runtime_error("embed TEXT.gguf OUTDIR key=prompt ...");
+	std::string err;
+	const auto enc = motion::TextEncoder::load(argv[2], err);
+	if (!enc) throw std::runtime_error(err);
 	fs::create_directories(argv[3]);
 	for (int i = 4; i < argc; ++i) {
 		const std::string kv = argv[i];
 		const size_t eq = kv.find('=');
 		if (eq == std::string::npos) throw std::runtime_error("expected key=prompt, got " + kv);
-		auto e = (*enc)->encode(kv.substr(eq + 1));
-		if (!e) throw std::runtime_error(e.error());
-		write_f32(fs::path(argv[3]) / (kv.substr(0, eq) + ".f32"), std::vector<float>(e->begin(), e->end()));
+		std::vector<float> e;
+		if (!enc->encode(kv.substr(eq + 1), e, err)) throw std::runtime_error(err);
+		write_f32(fs::path(argv[3]) / (kv.substr(0, eq) + ".f32"), e);
 		std::printf("embed %s '%s' e[0..2] %.9g %.9g %.9g\n", kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(),
-				(*e)[0], (*e)[1], (*e)[2]);
+				e[0], e[1], e[2]);
+	}
+	return 0;
+}
+
+int tokens(int argc, char **argv) {
+	if (argc != 3) throw std::runtime_error("tokens TEXT.gguf < PROMPTS");
+	std::string err;
+	motion::QwenTokenizer tokenizer;
+	if (!motion::load_tokenizer(argv[2], tokenizer, err)) throw std::runtime_error(err);
+	for (std::string line; std::getline(std::cin, line);) {
+		std::string text;
+		for (size_t i = 0; i < line.size(); ++i) {
+			if (line[i] == '\\' && i + 1 < line.size()) {
+				const char c = line[++i];
+				text += c == 'n' ? '\n' : c == 'r' ? '\r' : c == 't' ? '\t' : c;
+			} else {
+				text += line[i];
+			}
+		}
+		std::vector<int32_t> ids;
+		if (!tokenizer.encode(text, ids, err)) {
+			std::printf("REFUSED %s\n", err.c_str());
+			continue;
+		}
+		for (size_t i = 0; i < ids.size(); ++i) std::printf(i ? " %d" : "%d", ids[i]);
+		std::printf("\n");
 	}
 	return 0;
 }
@@ -260,10 +292,11 @@ int compare(int argc, char **argv) {
 int main(int argc, char **argv) try {
 	const std::string cmd = argc > 1 ? argv[1] : "";
 	if (cmd == "embed") return embed(argc, argv);
+	if (cmd == "tokens") return tokens(argc, argv);
 	if (cmd == "kimodo") return kimodo_run(argc, argv);
 	if (cmd == "mbricks") return mbricks_run(argc, argv);
 	if (cmd == "compare") return compare(argc, argv);
-	std::fprintf(stderr, "usage: motion_native embed|kimodo|mbricks|compare ...\n");
+	std::fprintf(stderr, "usage: motion_native embed|tokens|kimodo|mbricks|compare ...\n");
 	return 2;
 } catch (const std::exception &e) {
 	std::fprintf(stderr, "motion_native: %s\n", e.what());

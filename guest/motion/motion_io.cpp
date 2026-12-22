@@ -41,6 +41,11 @@ bool read_file(const std::string &path, std::vector<uint8_t> &out) {
 	return !out.empty();
 }
 
+bool read_range(const std::string &path, uint64_t offset, size_t bytes, void *out) {
+	std::string p = path;
+	return pump_reader(&p, out, offset, bytes) == bytes;
+}
+
 gguf_context *gguf_open(const std::string &path, gguf_init_params params) {
 	std::string p = path;
 	return gguf_init_from_callback(pump_reader, &p, size_t(kChunk), UINT64_MAX, params);

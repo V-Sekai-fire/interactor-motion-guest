@@ -1,0 +1,3 @@
+p0000=A person stands still and looks around, shifting their weight.
+p0500=Playfully and at a high-energy tempo, a person leans on one leg backward.
+p1000=A person shadow-boxes in a zigzag, with the hands moving, in a fast, explosive way.
