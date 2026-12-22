@@ -60,6 +60,8 @@ func _run(a: Dictionary) -> int:
 		emb[i] = float((i * 37) % 101 - 50) / 64.0
 	out.append(str(sb.vmcall("motion_prompt_embedding", "a person walks forward", emb)))
 	out.append(str(sb.vmcall("motion_generate", "kimodo_soma", "a person walks forward", 1.0, 7)))
+	# A prompt the host has not embedded: its job opens the text encoder.
+	out.append(str(sb.vmcall("motion_generate", "kimodo_soma", "a person jumps", 1.0, 7)))
 	var pumps := 0
 	var reads := 0
 	while pumps < 1000:
@@ -77,6 +79,9 @@ func _run(a: Dictionary) -> int:
 		elif hdr[0] != COOP and hdr[0] != WAIT_GPU:
 			return _fail("unknown request kind %d" % hdr[0])
 	out.append(str(sb.vmcall("motion_status", 0)))
+	out.append(str(sb.vmcall("motion_status", 1)))
+	for prompt in ["a person walks forward", "a person jumps"]:
+		out.append("%s: %d floats" % [prompt, sb.vmcall("motion_embedding", prompt).size()])
 	out.append(str(sb.vmcall("motion_output")))
 	print("pumps %d" % pumps)
 	print("reads %d" % reads)

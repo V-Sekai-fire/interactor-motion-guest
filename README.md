@@ -15,6 +15,16 @@ elixir tools/build.exs
 elixir tools/check_bintr.exs --elf=build/rv64/motion.elf
 ```
 
+Kimodo reads its prompts through a Qwen3-0.6B text encoder that runs in the guest. Its weights are converted once, from the published base model and adapter:
+
+```sh
+hf download Qwen/Qwen3-Embedding-0.6B --local-dir models/qwen
+hf download ubaada/kimodo-qwen3-0.6b-adapter --local-dir models/adapter
+elixir tools/convert_text_encoder.exs --base=models/qwen --adapter=models/adapter --out=models/Kimodo-Qwen3-0.6B-gguf/kimodo-qwen3-0.6b.gguf
+```
+
+[docs/text-encoder.md](docs/text-encoder.md) describes the encoder, its checks and how to generate clips from prompts on a GPU.
+
 The route table builds on its own:
 
 ```sh

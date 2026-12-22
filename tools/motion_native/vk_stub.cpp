@@ -1,6 +1,6 @@
-// kimodo-ggml's llm_text_encoder.cpp calls ggml_backend_vk_get_device_count()
+// kimodo-ggml's ggml_weights.cpp calls ggml_backend_vk_get_device_count()
 // and ggml_backend_vk_init() unconditionally at link level. This host oracle
-// builds ggml without Vulkan, so the probe answers "no device" and the encoder
+// builds ggml without Vulkan, so the probe answers "no device" and the model
 // takes its CPU path (the same path KIMODO_BACKEND=cpu forces).
 #include <ggml-backend.h>
 #include <ggml-vulkan.h>

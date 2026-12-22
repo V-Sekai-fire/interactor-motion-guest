@@ -13,7 +13,7 @@ defmodule CheckBintr do
     linux: {"v20261002-addon.1", "libgodot_riscv.linux.template_release.double.x86_64.so", "1cce3f2d207d4c7d625ed6ed6610fd7bba4a0c6301b242789ed2eecde5ce8f62"},
     macos: {"v20261002-addon.1", "libgodot_riscv.macos.template_release.double.universal", "5aa0fe75cc80e98473a4a6dfa57ada3f3f6d61d76a2c3f01073f36d0e36358d0"}
   }
-  # The models directory names no files: every READ is answered empty, so the Kimodo job ends in its load error.
+  # The models directory names no files: every READ is answered empty, so both Kimodo jobs end in their load errors.
   @models "no-models"
   @repeat 1
   @wall_s 300
@@ -25,8 +25,13 @@ defmodule CheckBintr do
     "axis -Y              | 30 deg about local X, Y, Z moves the end    0.0  279.5  279.5 mm",
     "EMBEDDING 0 'a person walks forward'",
     "QUEUED 0",
+    "QUEUED 1",
     "READ kimodo-soma-rp-v1.1.gguf",
-    "ERROR "
+    "READ kimodo-qwen3-0.6b.gguf",
+    "ERROR kimodo_soma 'a person walks forward'",
+    "ERROR kimodo_soma 'a person jumps'",
+    "a person walks forward: 4096 floats",
+    "a person jumps: 0 floats"
   ]
 
   def main(argv) do

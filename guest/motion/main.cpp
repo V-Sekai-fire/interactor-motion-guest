@@ -12,11 +12,12 @@
 // Weights never enter the guest heap: the host streams each tensor into the
 // RenderingDevice buffer (the pump's UPLOAD, rfdetr_seg.elf's pattern).
 //
-// STAND-IN, printed in every result: Kimodo's text encoder (the LLM2Vec
-// Llama-3-8B bundle, 15 GB) is not in the guest. The host embeds each prompt
-// natively once (tools/motion_native `embed`, kimodo-ggml's own encoder) and
-// passes the 4096 floats in with motion_prompt_embedding(); a Kimodo job
-// whose prompt has none fails and says so.
+// Kimodo's text encoder is in the guest too (text_encoder.h): Qwen3-0.6B with
+// a LoRA and a projector, distilled from the LLM2Vec Llama-3-8B encoder that
+// Kimodo was trained with. A prompt is embedded once, by the first Kimodo job
+// that names it. A host that already holds a prompt's 4096 floats may pass
+// them with motion_prompt_embedding(); that prompt is then not encoded, and
+// its results say so.
 //
 // Host side (project/stages/motion_stage.gd, project/gate_motion.gd):
 //   motion_open(rd, total_mb, models_dir)   once
@@ -26,7 +27,8 @@
 //                                           up to n queued Kimodo jobs of one length
 //                                           run together; unset or 1 = one at a time;
 //                                           KIMODO_PROFILE=1: a timing line a step)
-//   motion_prompt_embedding(prompt, floats) the stand-in's job data
+//   motion_prompt_embedding(prompt, floats) optional: the host's own embedding
+//   motion_embedding(prompt)                the embedding a prompt has, or empty
 //   motion_generate(model, prompt, seconds, seed) -> "QUEUED <id>"; the job
 //                                           queue runs on the pump
 //   motion_pump(data)                       one slice a frame until DONE / ERROR (rule 4)
@@ -66,6 +68,7 @@
 #include "rd_compute.h"
 #include "retarget.h"
 #include "skeleton.hpp"
+#include "text_encoder.h"
 
 namespace {
 
@@ -182,9 +185,31 @@ std::string mb_style_path(const std::string &style) {
 	return g_models + "/MotionBricks-G1-GGML/styles/" + style + ".mbstyle";
 }
 
-// The stand-in's job data: prompt -> 4096 floats.
+std::string text_encoder_path() {
+	return g_models + "/Kimodo-Qwen3-0.6B-gguf/kimodo-qwen3-0.6b.gguf";
+}
+
+// Prompt -> 4096 floats, from the text encoder or from the host.
+std::unique_ptr<motion::TextEncoder> g_text;
 std::vector<std::string> g_emb_prompts;
+std::vector<char> g_emb_host; // 1: the host passed it
 std::vector<float> g_emb;
+
+size_t find_embedding(const std::string &prompt) {
+	return size_t(std::find(g_emb_prompts.begin(), g_emb_prompts.end(), prompt) - g_emb_prompts.begin());
+}
+
+size_t store_embedding(const std::string &prompt, const std::vector<float> &e, bool host) {
+	const size_t i = find_embedding(prompt);
+	if (i == g_emb_prompts.size()) {
+		g_emb_prompts.push_back(prompt);
+		g_emb_host.push_back(0);
+		g_emb.resize(g_emb.size() + motion::TextEncoder::kWidth);
+	}
+	g_emb_host[i] = host;
+	std::copy(e.begin(), e.end(), g_emb.begin() + long(i * motion::TextEncoder::kWidth));
+	return i;
+}
 
 // --- clips: flat records, arrays in one pool (AGENTS.md: keep long-lived guest data flat)
 struct Clip {
@@ -228,6 +253,31 @@ const char *state_name(int s) {
 }
 
 // --- Kimodo ------------------------------------------------------------------------------
+// The prompt's place in g_emb, encoding it if it has none yet.
+bool embed_prompt(const std::string &prompt, size_t &at, std::string &err) {
+	at = find_embedding(prompt);
+	if (at < g_emb_prompts.size()) {
+		return true;
+	}
+	if (!g_text) {
+		g_prog.phase = "streaming text encoder weights";
+		g_text = motion::TextEncoder::load(text_encoder_path(), err);
+		if (!g_text) {
+			return false;
+		}
+		logf_("text encoder: %s loaded, %zu B on the device", text_encoder_path().c_str(), g_text->device_bytes());
+	}
+	g_prog.phase = "encoding the prompt";
+	std::vector<float> e;
+	if (!g_text->encode(prompt, e, err)) {
+		return false;
+	}
+	at = store_embedding(prompt, e, false);
+	logf_("text encoder: '%s' e[0..2] %.9g %.9g %.9g", prompt.c_str(), e[0], e[1], e[2]);
+	gas();
+	return true;
+}
+
 bool kimodo_load(std::string &err) {
 	if (g_kimodo) {
 		return true;
@@ -293,18 +343,11 @@ bool run_kimodo(std::vector<Clip> &cs, std::vector<std::string> &errs, std::vect
 	std::vector<size_t> emb_of(N);
 	std::vector<size_t> live; // index into cs of the jobs that have an embedding
 	for (size_t k = 0; k < N; ++k) {
-		const std::string &prompt = g_clip_prompt[size_t(cs[k].id)];
-		size_t e = 0;
-		for (; e < g_emb_prompts.size() && g_emb_prompts[e] != prompt; ++e) {
+		// A copy: the host may queue a clip while the encoder waits for the GPU.
+		const std::string prompt = g_clip_prompt[size_t(cs[k].id)];
+		if (embed_prompt(prompt, emb_of[k], errs[k])) {
+			live.push_back(k);
 		}
-		if (e == g_emb_prompts.size()) {
-			errs[k] = "no embedding for prompt '" + prompt +
-					"' (stand-in: the Llama-3 text encoder is not in the guest; the host passes each prompt's "
-					"native embedding with motion_prompt_embedding)";
-			continue;
-		}
-		emb_of[k] = e;
-		live.push_back(k);
 	}
 	if (live.empty()) {
 		return false;
@@ -783,18 +826,20 @@ static Variant motion_env(String env) {
 static Variant motion_prompt_embedding(String prompt, PackedArray<float> embedding) {
 	const std::vector<float> e = embedding.fetch();
 	if (e.size() != 4096) {
-		return text("FAIL: an LLM2Vec embedding is 4096 floats, got " + std::to_string(e.size()));
+		return text("FAIL: a prompt embedding is 4096 floats, got " + std::to_string(e.size()));
 	}
 	const std::string p = prompt.utf8();
-	size_t i = 0;
-	for (; i < g_emb_prompts.size() && g_emb_prompts[i] != p; ++i) {
-	}
+	return text("EMBEDDING " + std::to_string(store_embedding(p, e, true)) + " '" + p + "' (from the host)");
+}
+
+// The embedding a prompt has, from the text encoder or the host; empty if none yet.
+static Variant motion_embedding(String prompt) {
+	const size_t i = find_embedding(prompt.utf8());
 	if (i == g_emb_prompts.size()) {
-		g_emb_prompts.push_back(p);
-		g_emb.resize(g_emb.size() + 4096);
+		return Variant(PackedArray<float>(std::vector<float>()));
 	}
-	std::copy(e.begin(), e.end(), g_emb.begin() + long(i * 4096));
-	return text("EMBEDDING " + std::to_string(i) + " '" + p + "' (stand-in: embedded natively by the host)");
+	constexpr size_t width = motion::TextEncoder::kWidth;
+	return Variant(PackedArray<float>(g_emb.data() + i * width, width));
 }
 
 static Variant motion_generate(String model, String prompt, double seconds, int64_t seed) {
@@ -871,8 +916,10 @@ static Variant motion_result(int64_t id) {
 	d["joints"] = Variant(int64_t(c.joints));
 	d["steps"] = Variant(int64_t(c.steps));
 	d["style"] = text(g_clip_style[size_t(id)]);
-	d["stand_in"] = text(c.model == KIMODO ? "prompt embedded natively by the host (the Llama-3 text encoder is not in the guest)"
-										   : "MotionBricks is style-driven: the prompt picks a released style");
+	const size_t emb = find_embedding(g_clip_prompt[size_t(id)]);
+	d["stand_in"] = text(c.model == MBRICKS ? "MotionBricks is style-driven: the prompt picks a released style"
+					: emb < g_emb_prompts.size() && g_emb_host[emb] ? "prompt embedding passed in by the host"
+																   : "");
 	if (c.state != 2) {
 		return Variant(d);
 	}
@@ -1045,9 +1092,10 @@ static Variant motion_stats() {
 }
 
 int main() {
-	ADD_API_FUNCTION(motion_open, "String", "Object rd, int total_mb, String models_dir", "Attach the host's RenderingDevice; models_dir holds Kimodo-SOMA-RP-v1.1-gguf/ and MotionBricks-G1-GGML/");
+	ADD_API_FUNCTION(motion_open, "String", "Object rd, int total_mb, String models_dir", "Attach the host's RenderingDevice; models_dir holds Kimodo-SOMA-RP-v1.1-gguf/, Kimodo-Qwen3-0.6B-gguf/ and MotionBricks-G1-GGML/");
 	ADD_API_FUNCTION(motion_env, "String", "String env", "K=V switches for later jobs: GGML_RD_FAULT, GGML_RD_BARRIER_ALL, GGML_RD_TIMESTAMPS, GGML_RD_PROFILE, KIMODO_STEPS, KIMODO_BATCH, KIMODO_PROFILE, MOTION_GAS, MOTION_RUNG");
-	ADD_API_FUNCTION(motion_prompt_embedding, "String", "String prompt, PackedFloat32Array embedding", "Stand-in: a prompt's native LLM2Vec embedding (4096 floats)");
+	ADD_API_FUNCTION(motion_prompt_embedding, "String", "String prompt, PackedFloat32Array embedding", "Optional: the host's own embedding of a prompt (4096 floats), used instead of the text encoder's");
+	ADD_API_FUNCTION(motion_embedding, "PackedFloat32Array", "String prompt", "The embedding a prompt has (4096 floats), empty before its first Kimodo job");
 	ADD_API_FUNCTION(motion_generate, "String", "String model, String prompt, float seconds, int seed", "Queue a clip: kimodo_soma | motionbricks_g1 -> QUEUED <id>");
 	ADD_API_FUNCTION(motion_pump, "Array", "PackedByteArray data", "Resume the job queue once: [header, text, rid]");
 	ADD_API_FUNCTION(motion_status, "String", "int id", "QUEUED | RUNNING | DONE | ERROR, with the clip");
