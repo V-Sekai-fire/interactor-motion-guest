@@ -8,7 +8,7 @@ The guest generates body motion inside the sandbox from a prompt or a style, so 
 
 ## Build and run
 
-The guest program builds from this checkout, its vendored model ports and the goal manifest's sibling checkouts of `contract-guest-runtime`, `contract-ggml-rd`, `ggml` and `repository-riscv64-sysroot`. It then runs under the sandbox's emulator, natively translated and interpreted, and the two runs must agree:
+The guest program builds from this checkout, its vendored model ports and the goal manifest's sibling checkouts of `contract-runtime-guest`, `contract-ggml-rd`, `ggml` and `repository-riscv64-sysroot`. It then runs under the sandbox's emulator, natively translated and interpreted, and the two runs must agree:
 
 ```sh
 elixir tools/build.exs
