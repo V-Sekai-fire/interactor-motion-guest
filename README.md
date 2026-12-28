@@ -32,6 +32,10 @@ cd routes
 lake build
 ```
 
+## Status
+
+The `guest` workflow builds `motion.elf` and compares its translated and interpreted runs. The `nix` workflow builds it again with pinned inputs and releases it from `main`.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE). The vendored motion model ports are Apache-2.0.
